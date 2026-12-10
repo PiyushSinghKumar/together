@@ -19,7 +19,7 @@ The invite code is a random 128-bit room identifier, not an encryption key. Shar
 
 1. Create an Upstash Redis database and copy its REST URL and token. This app uses only Redis Pub/Sub; it does not create Redis keys or message history.
 2. Import this GitHub repository into Vercel.
-3. Add `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` as server-only environment variables in Vercel. Never use a `NEXT_PUBLIC_` prefix.
+3. Connect the Upstash for Redis database to the Vercel project. The integration provides `KV_REST_API_URL` and `KV_REST_API_TOKEN` as sensitive server-only environment variables. The relay reads those names and supports the equivalent `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` names for manual setup. Never expose either token to browser code.
 4. Deploy. If the relay environment variables are missing, room creation fails closed; there is no local-only fallback.
 
 The site is plain static HTML/CSS/JavaScript plus a Vercel Node.js WebSocket function. It has no build step. Local development uses `vercel dev` with the same server-only variables.
