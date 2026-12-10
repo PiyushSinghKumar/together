@@ -1,22 +1,25 @@
-# together
+# Together
 
-A small couples game app built around a strict privacy rule.
+A two-person couples game built around privacy. The current version supports online rooms, a one-time invite code, ephemeral nicknames, and three simultaneous-answer games.
 
-## Current state
+## Privacy model
 
-This is a local-only interface preview. It has no accounts, multiplayer, invite codes, network requests, analytics, browser storage, or persistent user data. Answers exist only in the current page's JavaScript memory and disappear on refresh or when the tab closes. It is not yet the encrypted multiplayer app.
+- Names and game answers are encrypted in each browser with an ephemeral ECDH P-256 key agreement and AES-GCM before they leave the device.
+- The six-digit safety number is derived from the shared secret. Both players should compare it through a separate trusted channel and confirm it in the app before playing.
+- The server relays public handshake keys and ciphertext only. It has no decryption key.
+- The relay uses Redis Pub/Sub only. The app does not write profiles, room histories, answers, or ciphertext to Redis keys, streams, or a database.
+- The client uses no cookies, localStorage, sessionStorage, IndexedDB, analytics, advertising, external fonts, photos, or videos.
+- Names, answers, and the in-memory session key are cleared when the session closes. Browser memory reclamation is controlled by the browser; JavaScript cannot guarantee immediate physical memory erasure.
+- Hosting and relay providers still process transient network metadata (such as IP addresses and room-routing information). The user has accepted transient network metadata for online play.
+- This project has not had an independent cryptographic security audit. Do not use it for highly sensitive conversations until it has been reviewed.
 
-## Privacy gates for the real app
+The invite code is a random 128-bit room identifier, not an encryption key. Share it only with the person you intend to invite. If a second device enters the one-time room, the clients close the session.
 
-- End-to-end encryption must be implemented and independently reviewed before private multiplayer launches.
-- No server, database, analytics provider, or deployment logs may receive plaintext private content.
-- No user-content persistence, including encrypted game history. Session state exists only while needed and is discarded at session end.
-- No image or video sharing. The web platform cannot reliably prevent screen capture.
-- If a direct peer connection cannot be established without violating these rules, the feature must fail closed. No hidden relay or persistent fallback.
-- No tracking pixels, third-party analytics, advertising SDKs, or third-party font requests. The preview uses system fonts and a restrictive Content Security Policy.
-- Hosting providers can process connection metadata such as IP addresses and request times. Before launch, the host's logging and retention behavior must be checked against the no-retention rule; the app cannot promise zero metadata retention just because it stores no game data.
-- Privacy claims must describe actual verified behavior, not intended behavior.
+## Deploy to Vercel
 
-## Deployment
+1. Create an Upstash Redis database and copy its REST URL and token. This app uses only Redis Pub/Sub; it does not create Redis keys or message history.
+2. Import this GitHub repository into Vercel.
+3. Add `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` as server-only environment variables in Vercel. Never use a `NEXT_PUBLIC_` prefix.
+4. Deploy. If the relay environment variables are missing, room creation fails closed; there is no local-only fallback.
 
-The static preview can be served from Vercel. Do not enable analytics, session replay, or user-content logging. Production launch requires the privacy gates above to be satisfied first.
+The site is plain static HTML/CSS/JavaScript plus a Vercel Node.js WebSocket function. It has no build step. Local development uses `vercel dev` with the same server-only variables.

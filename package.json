@@ -1,0 +1,14 @@
+{
+  "name": "together-private-couples-games",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vercel dev",
+    "start": "vercel dev"
+  },
+  "dependencies": {
+    "@upstash/redis": "^1.35.7",
+    "ws": "^8.18.3"
+  }
+}

@@ -1,72 +1,499 @@
-'use strict';
+import { createHandshake, randomRoomId } from "./crypto.js";
 
-// Local preview only: all interaction state lives in this page's memory.
-// No network calls, browser storage, analytics, or persistent user content.
-const rounds = [
-  {
-    question: 'What would make an ordinary day feel special?',
-    hint: 'Take turns choosing. No score, no pressure.',
-    answers: [['☀', 'A slow breakfast together'], ['✿', 'A surprise little adventure'], ['☾', 'A quiet evening, phones away']]
+const $ = selector => document.querySelector(selector);
+const views = ["home-view", "waiting-view", "verify-view", "lobby-view", "game-view", "ended-view"].map(id => document.getElementById(id));
+const games = {
+  same: {
+    name: "SAME WAVELENGTH",
+    title: "Same wavelength",
+    rounds: [
+      { prompt: "A perfect slow morning starts with…", choices: [["coffee", "Coffee and a long chat"], ["walk", "A walk before the day begins"], ["sleep", "A little more sleep together"]] },
+      { prompt: "Pick a tiny date-night upgrade.", choices: [["music", "A playlist made for tonight"], ["dessert", "Dessert before dinner"], ["cozy", "Blankets and no plans"]] },
+      { prompt: "Our ideal spontaneous plan is…", choices: [["drive", "Go for a drive somewhere new"], ["food", "Find a place to eat"], ["home", "Stay in and make something"]] },
+      { prompt: "A small thing that always makes a day better…", choices: [["note", "A sweet message"], ["laugh", "A ridiculous inside joke"], ["touch", "A long hug"]] },
+      { prompt: "Choose a shared superpower.", choices: [["time", "Pause time for one more hour"], ["travel", "Teleport anywhere for a day"], ["sleep", "Wake up fully rested every day"]] }
+    ]
   },
-  {
-    question: 'Pick a tiny adventure for your next free afternoon.',
-    hint: 'There are no wrong answers. Just see where the conversation goes.',
-    answers: [['↟', 'Find a new place nearby'], ['⌂', 'Make something at home'], ['☼', 'Go wherever the day takes us']]
+  likely: {
+    name: "WHO’S MORE LIKELY?",
+    title: "Who’s more likely?",
+    rounds: [
+      { prompt: "Who would start dancing first if a good song came on?" },
+      { prompt: "Who would pack snacks for a trip nobody planned?" },
+      { prompt: "Who is more likely to suggest a last-minute adventure?" },
+      { prompt: "Who would remember a tiny detail from a conversation months ago?" },
+      { prompt: "Who would turn a small mistake into a funny story?" }
+    ]
   },
-  {
-    question: 'What is a small thing you hope we do more often?',
-    hint: 'You can skip anything that does not feel right.',
-    answers: [['♡', 'Say the nice thing out loud'], ['♫', 'Laugh until we forget why'], ['☕', 'Make time with no plan']]
+  either: {
+    name: "THIS OR THAT",
+    title: "This or that",
+    rounds: [
+      { prompt: "A weekend together: cabin in the woods or a little city hotel?", choices: [["woods", "Cabin in the woods"], ["city", "A little city hotel"]] },
+      { prompt: "A shared meal: breakfast for dinner or dessert first?", choices: [["breakfast", "Breakfast for dinner"], ["dessert", "Dessert first"]] },
+      { prompt: "A free afternoon: explore somewhere new or revisit a favorite place?", choices: [["new", "Explore somewhere new"], ["favorite", "Revisit a favorite"]] },
+      { prompt: "A cosy evening: a film you both know or a new series?", choices: [["film", "A familiar film"], ["series", "A new series"]] },
+      { prompt: "A little surprise: a handwritten note or a planned date?", choices: [["note", "A handwritten note"], ["date", "A planned date"]] }
+    ]
   }
-];
-let roundIndex = -1;
-const card = document.querySelector('#game-card');
-const question = document.querySelector('#question');
-const hint = document.querySelector('#hint');
-const answerList = document.querySelector('#answers');
-const dots = [...document.querySelectorAll('.step-dot')];
+};
 
-function renderRound(index) {
-  roundIndex = index % rounds.length;
-  const round = rounds[roundIndex];
-  card.style.opacity = '0';
-  card.style.transform = 'translateY(5px)';
-  window.setTimeout(() => {
-    question.textContent = round.question;
-    hint.textContent = round.hint;
-    answerList.replaceChildren(...round.answers.map(([symbol, label]) => {
-      const button = document.createElement('button');
-      button.className = 'answer';
-      button.type = 'button';
-      button.dataset.answer = label;
-      const icon = document.createElement('span');
-      icon.className = 'answer-icon';
-      icon.textContent = symbol;
-      const text = document.createElement('span');
-      text.textContent = label;
-      const arrow = document.createElement('span');
-      arrow.className = 'arrow';
-      arrow.textContent = '↗';
-      button.append(icon, text, arrow);
-      return button;
-    }));
-    dots.forEach((dot, i) => dot.classList.toggle('active', i === roundIndex));
-    card.style.opacity = '1';
-    card.style.transform = 'translateY(0)';
-  }, 140);
+let socket = null;
+let handshake = null;
+let roomId = "";
+let role = "";
+let localName = "";
+let partnerName = "";
+let localConnectionId = "";
+let partnerConnectionId = "";
+let partnerRole = "";
+let partnerPublicKey = "";
+let safetyNumber = "";
+let localVerified = false;
+let partnerVerified = false;
+let profileTimer = null;
+let helloTimer = null;
+let pendingCipher = [];
+let currentGame = "";
+let roundIndex = 0;
+let ownAnswer = null;
+let partnerAnswer = null;
+let isEnding = false;
+
+function showView(id) {
+  for (const view of views) view.classList.toggle("hidden", view.id !== id);
 }
 
-document.querySelector('#start-game').addEventListener('click', () => {
-  renderRound((roundIndex + 1) % rounds.length);
-  document.querySelector('#game-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+function setStatus(message, isError = false) {
+  const status = $("#connection-status");
+  status.textContent = message;
+  status.classList.toggle("error", isError);
+}
+
+function normalizeRoom(value) {
+  return String(value || "").trim();
+}
+
+function clearInviteFragment() {
+  history.replaceState(null, "", `${location.pathname}${location.search}`);
+}
+
+const initialHash = new URLSearchParams(location.hash.slice(1));
+const inviteFromLink = initialHash.get("invite");
+if (inviteFromLink) {
+  $("#room-code").value = inviteFromLink;
+  clearInviteFragment();
+}
+
+function setInvite(room) {
+  $("#invite-code").textContent = room;
+  $("#invite-link").textContent = `${location.origin}${location.pathname}#invite=${room}`;
+}
+
+function startSocket(nextRole, nextRoom, name) {
+  if (!window.isSecureContext || !window.crypto?.subtle) {
+    setStatus("A secure HTTPS connection is required.", true);
+    showView("home-view");
+    return;
+  }
+  role = nextRole;
+  roomId = nextRoom;
+  localName = name.trim().slice(0, 28);
+  isEnding = false;
+  partnerName = "";
+  localConnectionId = "";
+  partnerConnectionId = "";
+  partnerRole = "";
+  partnerPublicKey = "";
+  localVerified = false;
+  partnerVerified = false;
+  pendingCipher = [];
+  handshake = null;
+  $("#waiting-title").textContent = role === "host" ? "Your room is ready." : "Joining your room…";
+  $("#waiting-copy").textContent = role === "host"
+    ? "Send this one-time invite code to your partner. It contains no profile or game history."
+    : "Connecting to the room. Your name and answers will be encrypted before they are sent.";
+  if (role === "host") setInvite(roomId);
+  else { $("#invite-code").textContent = roomId; $("#invite-link").textContent = ""; }
+  setStatus("Connecting to the private relay…");
+  showView("waiting-view");
+
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  socket = new WebSocket(`${protocol}//${location.host}/api/ws`);
+  socket.addEventListener("open", () => socket?.send(JSON.stringify({ type: "join", roomId, role })));
+  socket.addEventListener("message", event => { void handleSocketMessage(event); });
+  socket.addEventListener("error", () => setStatus("Could not reach the private relay.", true));
+  socket.addEventListener("close", () => {
+    if (!isEnding) endSession("The room connection ended. Nothing from the session was saved.");
+  });
+}
+
+async function handleSocketMessage(event) {
+  let message;
+  try { message = JSON.parse(event.data); } catch { endSession("The room returned an invalid response. Start a new session."); return; }
+  if (message.type === "room_full") {
+    endSession("That invite is already in use by another device. Ask your partner to start a fresh room.");
+    return;
+  }
+  if (message.type === "unavailable") {
+    endSession("The private relay is not configured. No local-only fallback was used.");
+    return;
+  }
+  if (message.type === "ready") {
+    localConnectionId = message.connectionId;
+    try {
+      handshake = await createHandshake(roomId);
+      sendHello();
+      helloTimer = window.setInterval(() => { if (!safetyNumber) sendHello(); }, 1300);
+    } catch {
+      endSession("This browser could not create an encrypted session.");
+    }
+    return;
+  }
+  if (message.type !== "relay" || !message.from || !message.packet) return;
+  if (message.from === localConnectionId) return;
+  if (message.packet?.type === "close") {
+    endSession("Your partner left the room. Names and answers were cleared.");
+    return;
+  }
+  if (partnerConnectionId && message.from !== partnerConnectionId) {
+    endSession("More than one other device entered this one-time room. It was closed for safety.");
+    return;
+  }
+  const packet = message.packet;
+  if (packet.type === "hello") {
+    await receiveHello(message.from, packet);
+  } else if (packet.type === "cipher") {
+    if (message.from !== partnerConnectionId) {
+      endSession("Unexpected device activity. The room was closed.");
+      return;
+    }
+    if (!safetyNumber) {
+      if (pendingCipher.length < 12) pendingCipher.push(packet);
+      return;
+    }
+    await receiveCipher(packet);
+  }
+}
+
+function relay(packet) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify({ type: "relay", packet }));
+  return true;
+}
+
+function sendHello() {
+  if (!handshake || safetyNumber) return;
+  relay({ type: "hello", role, pub: handshake.publicKey });
+}
+
+async function receiveHello(from, packet) {
+  if (!handshake || (packet.role !== "host" && packet.role !== "guest") || packet.role === role || typeof packet.pub !== "string") {
+    endSession("The room handshake was invalid. Start a new session.");
+    return;
+  }
+  if (partnerConnectionId && (partnerConnectionId !== from || partnerPublicKey !== packet.pub)) {
+    endSession("The room handshake changed unexpectedly. It was closed for safety.");
+    return;
+  }
+  if (safetyNumber) return;
+  partnerConnectionId = from;
+  partnerRole = packet.role;
+  partnerPublicKey = packet.pub;
+  try {
+    safetyNumber = await handshake.establish(packet.pub);
+    if (helloTimer) window.clearInterval(helloTimer);
+    $("#safety-number").textContent = `${safetyNumber.slice(0, 3)} ${safetyNumber.slice(3)}`;
+    $("#confirm-safety").checked = false;
+    localVerified = false;
+    partnerVerified = false;
+    $("#peer-status").textContent = "Encrypted peer connected";
+    showView("verify-view");
+    await sendCipher({ type: "profile", name: localName });
+    profileTimer = window.setInterval(() => { if (!partnerName) void sendCipher({ type: "profile", name: localName }); }, 1400);
+    const queued = pendingCipher;
+    pendingCipher = [];
+    for (const item of queued) await receiveCipher(item);
+  } catch {
+    endSession("Could not verify the other device. The room was closed.");
+  }
+}
+
+async function sendCipher(payload) {
+  if (!handshake || !safetyNumber) return;
+  try {
+    const envelope = await handshake.encrypt(payload);
+    if (!relay({ type: "cipher", ...envelope })) endSession("The private connection ended.");
+  } catch {
+    endSession("The encrypted message could not be sent. The room was closed.");
+  }
+}
+
+async function receiveCipher(packet) {
+  try {
+    const message = await handshake.decrypt(packet);
+    if (!message || typeof message.type !== "string") return;
+    if (message.type === "profile") {
+      if (typeof message.name !== "string" || message.name.length > 28) return;
+      partnerName = message.name;
+      $("#partner-chip").textContent = partnerName || "Partner";
+      if (profileTimer) { window.clearInterval(profileTimer); profileTimer = null; }
+      updateVerificationState();
+    } else if (message.type === "verified") {
+      partnerVerified = true;
+      updateVerificationState();
+    } else if (message.type === "start" && role === "guest" && games[message.game]) {
+      startGameView(message.game, 0);
+    } else if (message.type === "answer" && currentGame && message.round === roundIndex && typeof message.answer === "string") {
+      partnerAnswer = message.answer;
+      renderGameRound();
+    } else if (message.type === "next" && role === "guest" && currentGame && Number.isInteger(message.round) && message.round > roundIndex) {
+      startGameView(currentGame, message.round);
+    } else if (message.type === "finish") {
+      showLobby();
+    } else if (message.type === "end") {
+      endSession("Your partner ended the session. Names and answers were cleared.");
+    }
+  } catch {
+    endSession("Encrypted data did not verify. The room was closed.");
+  }
+}
+
+function updateVerificationState() {
+  const both = localVerified && partnerVerified && Boolean(partnerName);
+  $("#peer-status").textContent = partnerName ? `${partnerName} is connected` : "Waiting for your partner’s encrypted profile…";
+  $("#confirm-safety").disabled = !partnerName;
+  if (both) showLobby();
+}
+
+$("#confirm-safety").addEventListener("change", async event => {
+  localVerified = event.currentTarget.checked;
+  if (localVerified) await sendCipher({ type: "verified" });
+  updateVerificationState();
 });
-answerList.addEventListener('click', (event) => {
-  const button = event.target.closest('.answer');
-  if (!button) return;
-  answerList.querySelectorAll('.answer').forEach(item => item.classList.toggle('chosen', item === button));
-  hint.textContent = 'Chosen for this moment only. Ask each other why.';
+
+function showLobby() {
+  $("#you-chip").textContent = localName || "You";
+  $("#partner-chip").textContent = partnerName || "Partner";
+  $("#lobby-title").textContent = role === "host" ? "What shall we play?" : "You’re connected.";
+  $("#lobby-copy").textContent = role === "host" ? "Pick a game. Your answers stay hidden until you’ve both answered." : "Your partner is choosing a game. Your answers will stay hidden until you’ve both answered.";
+  for (const button of document.querySelectorAll(".game-option")) button.disabled = role !== "host";
+  showView("lobby-view");
+}
+
+async function chooseGame(gameKey) {
+  if (role !== "host" || !games[gameKey]) return;
+  await sendCipher({ type: "start", game: gameKey });
+  startGameView(gameKey, 0);
+}
+
+document.querySelectorAll(".game-option").forEach(button => {
+  button.addEventListener("click", () => { void chooseGame(button.dataset.game); });
 });
-const dialog = document.querySelector('#privacy-dialog');
-document.querySelector('#privacy-open').addEventListener('click', () => dialog.showModal());
-document.querySelector('#privacy-close').addEventListener('click', () => dialog.close());
-document.querySelector('#privacy-done').addEventListener('click', () => dialog.close());
+
+function startGameView(gameKey, index) {
+  currentGame = gameKey;
+  roundIndex = index;
+  ownAnswer = null;
+  partnerAnswer = null;
+  renderGameRound();
+  showView("game-view");
+}
+
+function getChoiceLabel(value, perspective) {
+  if (currentGame === "likely") {
+    if (value === "self") return perspective === "local" ? localName || "You" : partnerName || "Partner";
+    if (value === "partner") return perspective === "local" ? partnerName || "Partner" : localName || "You";
+    if (value === "both") return "Both of you";
+    return "Skipped";
+  }
+  const round = games[currentGame]?.rounds[roundIndex];
+  return round?.choices?.find(([key]) => key === value)?.[1] || (value === "skip" ? "Skipped this one" : "No answer");
+}
+
+function makeButton(label, value, isSelected, onClick, extraClass = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `choice ${isSelected ? "chosen" : ""} ${extraClass}`;
+  button.disabled = Boolean(ownAnswer);
+  const title = document.createElement("span");
+  title.textContent = label;
+  const icon = document.createElement("span");
+  icon.className = "choice-arrow";
+  icon.textContent = ownAnswer && isSelected ? "✓" : "↗";
+  button.append(title, icon);
+  button.addEventListener("click", onClick);
+  button.dataset.answer = value;
+  return button;
+}
+
+function renderGameRound() {
+  if (!currentGame || !games[currentGame]) return;
+  const game = games[currentGame];
+  const round = game.rounds[roundIndex];
+  $("#game-name").textContent = game.name;
+  $("#round-label").textContent = `ROUND ${roundIndex + 1} OF ${game.rounds.length}`;
+  $("#prompt").textContent = round.prompt;
+  const progress = $("#progress-fill");
+  progress.className = `progress-${roundIndex + 1}`;
+  const list = $("#choice-list");
+  list.replaceChildren();
+  let choices;
+  if (currentGame === "likely") choices = [["self", localName || "Me"], ["partner", partnerName || "My partner"], ["both", "Both of us"]];
+  else choices = round.choices;
+  for (const [key, label] of choices) {
+    list.append(makeButton(label, key, ownAnswer === key, () => chooseAnswer(key)));
+  }
+  list.append(makeButton("Skip this one", "skip", ownAnswer === "skip", () => chooseAnswer("skip"), "skip-choice"));
+  const reveal = $("#reveal");
+  reveal.replaceChildren();
+  if (ownAnswer && partnerAnswer !== null) {
+    reveal.classList.remove("hidden");
+    const normalizedOwn = getChoiceLabel(ownAnswer, "local");
+    const normalizedPartner = getChoiceLabel(partnerAnswer, "partner");
+    const same = ownAnswer === partnerAnswer && ownAnswer !== "skip";
+    const headline = document.createElement("strong");
+    headline.textContent = currentGame === "likely" ? (same ? "You see it the same way." : "Different guesses make a good story.") : (same ? "Same wavelength ✨" : "Different picks, good story.");
+    const detail = document.createElement("div");
+    detail.textContent = `${localName || "You"}: ${normalizedOwn} · ${partnerName || "Partner"}: ${normalizedPartner}`;
+    reveal.append(headline, detail);
+  } else {
+    reveal.classList.add("hidden");
+  }
+  const hint = $("#game-hint");
+  if (!ownAnswer && !partnerAnswer) hint.textContent = "Choose privately. Your answer is encrypted before it leaves your device.";
+  else if (ownAnswer && partnerAnswer === null) hint.textContent = "Your answer is locked for this question. Waiting for your partner…";
+  else if (!ownAnswer && partnerAnswer) hint.textContent = "Your partner has answered. Your answer is still private until you choose.";
+  else hint.textContent = role === "host" ? "You can move to the next question when you’re ready." : "Your partner will move to the next question when you’re both ready.";
+
+  const next = $("#next-round");
+  const complete = ownAnswer !== null && partnerAnswer !== null;
+  const finalRound = roundIndex === game.rounds.length - 1;
+  next.classList.toggle("hidden", role !== "host" || !complete);
+  next.textContent = finalRound ? "Back to games" : "Next question";
+  next.dataset.action = finalRound ? "finish" : "next";
+  next.replaceChildren(document.createTextNode(finalRound ? "Back to games " : "Next question "));
+  const arrow = document.createElement("span");
+  arrow.setAttribute("aria-hidden", "true");
+  arrow.textContent = "↗";
+  next.append(arrow);
+}
+
+async function chooseAnswer(answer) {
+  if (ownAnswer !== null || !currentGame) return;
+  ownAnswer = answer;
+  renderGameRound();
+  await sendCipher({ type: "answer", round: roundIndex, answer });
+}
+
+$("#next-round").addEventListener("click", async event => {
+  if (role !== "host" || ownAnswer === null || partnerAnswer === null) return;
+  if (event.currentTarget.dataset.action === "finish") {
+    await sendCipher({ type: "finish" });
+    showLobby();
+    return;
+  }
+  const nextIndex = roundIndex + 1;
+  await sendCipher({ type: "next", round: nextIndex });
+  startGameView(currentGame, nextIndex);
+});
+
+async function endSession(message = "The session ended. Nothing from it was saved.", notifyPeer = false) {
+  if (isEnding) return;
+  isEnding = true;
+  if (notifyPeer && handshake && safetyNumber && socket?.readyState === WebSocket.OPEN) {
+    try {
+      const envelope = await handshake.encrypt({ type: "end" });
+      socket.send(JSON.stringify({ type: "relay", packet: { type: "cipher", ...envelope } }));
+    } catch { /* the session still closes locally */ }
+  }
+  if (helloTimer) window.clearInterval(helloTimer);
+  if (profileTimer) window.clearInterval(profileTimer);
+  helloTimer = null;
+  profileTimer = null;
+  if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, "Session ended");
+  socket = null;
+  handshake?.clear();
+  handshake = null;
+  roomId = "";
+  role = "";
+  localName = "";
+  partnerName = "";
+  localConnectionId = "";
+  partnerConnectionId = "";
+  partnerRole = "";
+  partnerPublicKey = "";
+  safetyNumber = "";
+  localVerified = false;
+  partnerVerified = false;
+  pendingCipher = [];
+  ownAnswer = null;
+  partnerAnswer = null;
+  currentGame = "";
+  roundIndex = 0;
+  $("#display-name").value = "";
+  $("#room-code").value = "";
+  $("#invite-code").textContent = "";
+  $("#invite-link").textContent = "";
+  $("#you-chip").textContent = "";
+  $("#partner-chip").textContent = "";
+  $("#prompt").textContent = "";
+  $("#choice-list").replaceChildren();
+  $("#reveal").replaceChildren();
+  $("#safety-number").textContent = "••• •••";
+  clearInviteFragment();
+  $("#ended-view").querySelector("p").textContent = message;
+  showView("ended-view");
+}
+
+$("#create-room").addEventListener("click", () => {
+  const name = $("#display-name").value.trim();
+  if (!name) { $("#display-name").focus(); return; }
+  startSocket("host", randomRoomId(), name);
+});
+
+$("#join-room").addEventListener("click", () => {
+  const name = $("#display-name").value.trim();
+  const code = normalizeRoom($("#room-code").value);
+  if (!name) { $("#display-name").focus(); return; }
+  if (!/^[A-Za-z0-9_-]{22}$/.test(code)) {
+    $("#room-code").setCustomValidity("Use the full invite code from your partner.");
+    $("#room-code").reportValidity();
+    return;
+  }
+  $("#room-code").setCustomValidity("");
+  startSocket("guest", code, name);
+});
+
+$("#room-code").addEventListener("input", event => event.currentTarget.setCustomValidity(""));
+
+async function copyText(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = button.textContent;
+    button.textContent = "Copied";
+    window.setTimeout(() => { button.textContent = old; }, 1300);
+  } catch {
+    setStatus("Could not copy. Select and copy the text manually.", true);
+  }
+}
+
+$("#copy-code").addEventListener("click", event => void copyText($("#invite-code").textContent, event.currentTarget));
+$("#copy-link").addEventListener("click", event => void copyText($("#invite-link").textContent, event.currentTarget));
+$("#cancel-room").addEventListener("click", () => void endSession("Room closed. Names and answers were cleared."));
+$("#end-before-play").addEventListener("click", () => void endSession("Session ended. Names and answers were cleared."));
+$("#end-lobby").addEventListener("click", () => void endSession("Session ended. Names and answers were cleared.", true));
+$("#end-game").addEventListener("click", () => void endSession("Session ended. Names and answers were cleared.", true));
+$("#back-home").addEventListener("click", () => { isEnding = false; showView("home-view"); });
+window.addEventListener("pagehide", () => {
+  isEnding = true;
+  if (helloTimer) window.clearInterval(helloTimer);
+  if (profileTimer) window.clearInterval(profileTimer);
+  handshake?.clear();
+  try { socket?.close(1000, "Page closed"); } catch { /* browser is closing */ }
+});
+
+const dialog = $("#privacy-dialog");
+$("#privacy-open").addEventListener("click", () => dialog.showModal());
+$("#privacy-close").addEventListener("click", () => dialog.close());
+$("#privacy-done").addEventListener("click", () => dialog.close());
