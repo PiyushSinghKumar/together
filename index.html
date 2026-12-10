@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f1e9">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>together — a little closer</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="wordmark" href="/" aria-label="Together home"><span class="mark">t</span>together</a>
+      <div class="privacy-pill"><span class="lock" aria-hidden="true">⌑</span> private by design</div>
+    </header>
+
+    <section class="hero" aria-labelledby="headline">
+      <div class="eyebrow"><span class="sun">✳</span> JUST FOR YOUR TWO</div>
+      <h1 id="headline">A little more<br><em>in sync.</em></h1>
+      <p class="intro">Tiny games, good questions, and a moment that belongs to you both.</p>
+      <div class="actions">
+        <button class="primary" id="start-game">Play a warm-up <span aria-hidden="true">↗</span></button>
+        <button class="secondary" id="privacy-open">Our privacy promise</button>
+      </div>
+      <div class="local-note"><span class="pulse"></span> This preview keeps everything on this device.</div>
+    </section>
+
+    <section class="game-card" id="game-card" aria-live="polite">
+      <div class="card-topline"><span>01 / A QUICK ONE</span><span class="spark">✦</span></div>
+      <h2 id="question">What would make an ordinary day feel special?</h2>
+      <p class="card-hint" id="hint">Take turns choosing. No score, no pressure.</p>
+      <div class="answers" id="answers">
+        <button class="answer" data-answer="A slow breakfast together"><span class="answer-icon">☀</span><span>A slow breakfast together</span><span class="arrow">↗</span></button>
+        <button class="answer" data-answer="A surprise little adventure"><span class="answer-icon">✿</span><span>A surprise little adventure</span><span class="arrow">↗</span></button>
+        <button class="answer" data-answer="A quiet evening, phones away"><span class="answer-icon">☾</span><span>A quiet evening, phones away</span><span class="arrow">↗</span></button>
+      </div>
+      <div class="card-foot"><span class="step-dot active"></span><span class="step-dot"></span><span class="step-dot"></span><span class="card-foot-label">A LITTLE CLOSER, ONE QUESTION AT A TIME</span></div>
+    </section>
+
+    <footer class="footer"><span>Made for the moments between everything.</span><span>NO FEED · NO STREAKS · JUST YOU TWO</span></footer>
+  </main>
+
+  <dialog id="privacy-dialog" aria-labelledby="privacy-title">
+    <button class="dialog-close" id="privacy-close" aria-label="Close">×</button>
+    <div class="eyebrow"><span class="sun">✳</span> ALWAYS THE RULE</div>
+    <h2 id="privacy-title">Your moments stay yours.</h2>
+    <p>This is a local preview. Your answers live only in this tab’s memory and disappear when you leave or refresh. Nothing is sent to a server or saved in browser storage.</p>
+    <p>The finished app will not launch multiplayer until end-to-end encryption and zero-retention behavior are implemented and reviewed. No media sharing. No trackers. If a feature cannot meet the privacy rule, it does not ship.</p>
+    <button class="primary dialog-done" id="privacy-done">Got it</button>
+  </dialog>
+  <script src="/app.js" defer></script>
+</body>
+</html>
