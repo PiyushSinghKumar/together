@@ -69,6 +69,7 @@ let recovering = false;
 let recoveryTimer = null;
 let retryTimer = null;
 let retryCount = 0;
+let lastPeerActivity = 0;
 let nextMessageId = 1;
 let expectedMessageId = 1;
 const unacknowledged = new Map();
@@ -93,6 +94,7 @@ function resumeRecovery() {
   if (!recovering) return;
   recovering = false;
   retryCount = 0;
+  lastPeerActivity = Date.now();
   window.clearTimeout(recoveryTimer);
   const banner = $("#recovery-status");
   if (banner) banner.classList.add("hidden");
@@ -217,6 +219,7 @@ function startSocket(nextRole, nextRoom, name, nextSecret) {
   isEnding = false;
   recovering = false;
   retryCount = 0;
+  lastPeerActivity = 0;
   nextMessageId = 1;
   expectedMessageId = 1;
   unacknowledged.clear();
@@ -388,6 +391,9 @@ async function receiveCipher(packet) {
   try {
     let message = await handshake.decrypt(packet);
     if (!message || typeof message.type !== "string") return;
+    lastPeerActivity = Date.now();
+    if (message.type === "heartbeat") { await transmitCipher({ type: "heartbeat-ack" }); return; }
+    if (message.type === "heartbeat-ack") return;
     if (message.type === "recover-ping") {
       await transmitCipher({ type: "recover-pong" });
       resumeRecovery();
@@ -603,6 +609,8 @@ async function endSession(message = "The session ended. Nothing from it was save
   window.clearTimeout(retryTimer);
   window.clearTimeout(recoveryTimer);
   recovering = false;
+  const banner = $("#recovery-status");
+  if (banner) banner.classList.add("hidden");
   unacknowledged.clear();
   pendingReliable.clear();
   window.clearTimeout(renewalTimer);
@@ -659,6 +667,16 @@ const reliabilityTimer = window.setInterval(() => {
   if (recovering) void transmitCipher({ type: "recover-ping" });
   for (const payload of unacknowledged.values()) void transmitCipher(payload);
 }, 1500);
+
+const heartbeatTimer = window.setInterval(() => {
+  if (isEnding || !authenticated || !partnerName || recovering || renewing || peerRenewing) return;
+  if (lastPeerActivity && Date.now() - lastPeerActivity > 25000) {
+    enterRecovery();
+    if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+    return;
+  }
+  void transmitCipher({ type: "heartbeat" });
+}, 5000);
 
 $("#create-room").addEventListener("click", () => {
   const name = $("#display-name").value.trim();
