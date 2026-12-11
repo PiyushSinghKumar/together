@@ -89,6 +89,7 @@ if (inviteFromLink) {
   $("#invite-notice").classList.remove("hidden");
   if (invite) {
     $("#room-code").value = inviteFromLink;
+    document.querySelector(".join-row").classList.remove("hidden");
     inviteSecret = invite.secret;
     $("#create-room").closest(".actions").classList.add("hidden");
     document.querySelector(".divider").classList.add("hidden");
@@ -127,7 +128,7 @@ function startSocket(nextRole, nextRoom, name, nextSecret) {
   handshake = null;
   $("#waiting-title").textContent = role === "host" ? "Your room is ready." : "Joining your room…";
   $("#waiting-copy").textContent = role === "host"
-    ? "Send this one-time invite code to your partner. It contains no profile or game history."
+    ? "Share this private link with your partner to play together."
     : "Connecting to the room. Your name and answers will be encrypted before they are sent.";
   if (role === "host") setInvite(roomId, inviteSecret);
   else { $("#invite-code").textContent = `${roomId}.${inviteSecret}`; $("#invite-link").textContent = ""; }
