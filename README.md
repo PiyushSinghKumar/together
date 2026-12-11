@@ -5,7 +5,7 @@ A two-person couples game built around privacy. The current version supports onl
 ## Privacy model
 
 - Names and game answers are encrypted in each browser with an ephemeral ECDH P-256 key agreement and AES-GCM before they leave the device.
-- The six-digit safety number is derived from the shared secret. Both players should compare it through a separate trusted channel and confirm it in the app before playing.
+- Each invite includes a separate random 256-bit secret. Both devices authenticate the ECDH public-key exchange with HMAC-SHA-256. The secret stays in the URL fragment and browser memory; it is never sent to the relay. No manual safety-number comparison is needed.
 - The server relays public handshake keys and ciphertext only. It has no decryption key.
 - The relay uses Redis Pub/Sub for live handshake and ciphertext delivery; it does not persist message content or histories. It also creates two short-lived occupancy markers per active room. Those markers contain only the room ID, role, and a random connection ID; they are deleted on disconnect and expire after 10 minutes if a disconnect is missed.
 - The client uses no cookies, localStorage, sessionStorage, IndexedDB, analytics, advertising, external fonts, photos, or videos.
@@ -13,7 +13,7 @@ A two-person couples game built around privacy. The current version supports onl
 - Hosting and relay providers still process transient network metadata (such as IP addresses and room-routing information). The user has accepted transient network metadata for online play.
 - This project has not had an independent cryptographic security audit. Do not use it for highly sensitive conversations until it has been reviewed.
 
-The invite code is a random 128-bit room identifier, not an encryption key. Share it only with the person you intend to invite. If a second device enters the one-time room, the clients close the session.
+An invite contains a random 128-bit room locator and a separate random 256-bit secret. The relay sees only the locator; the secret authenticates the peer handshake and is never sent to the server. Share the complete invite only with the person you intend to invite. If a second device enters the one-time room, the clients close the session.
 
 ## Deploy to Vercel
 
