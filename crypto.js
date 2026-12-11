@@ -27,7 +27,8 @@ async function sha256(value) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", value));
 }
 
-export async function createHandshake(roomId) {
+export async function createHandshake(roomId, inviteSecret) {
+  const inviteSecretBytes = base64ToBytes(inviteSecret);
   const keyPair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw", keyPair.publicKey));
   let sessionKey = null;
@@ -37,6 +38,16 @@ export async function createHandshake(roomId) {
 
   return {
     publicKey: bytesToBase64(publicKey),
+    async createProof(role) {
+      const key = await crypto.subtle.importKey("raw", inviteSecretBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const transcript = encoder.encode(["together/invite-proof/v1", roomId, role, bytesToBase64(publicKey)].join("\n"));
+      return bytesToBase64(new Uint8Array(await crypto.subtle.sign("HMAC", key, transcript)));
+    },
+    async verifyProof(role, publicKeyText, proofText) {
+      const key = await crypto.subtle.importKey("raw", inviteSecretBytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+      const transcript = encoder.encode(["together/invite-proof/v1", roomId, role, publicKeyText].join("\n"));
+      return crypto.subtle.verify("HMAC", key, base64ToBytes(proofText), transcript);
+    },
     async establish(otherPublicKeyText) {
       const otherPublicKeyBytes = base64ToBytes(otherPublicKeyText);
       const otherPublicKey = await crypto.subtle.importKey("raw", otherPublicKeyBytes, { name: "ECDH", namedCurve: "P-256" }, false, []);
@@ -54,10 +65,8 @@ export async function createHandshake(roomId) {
         false,
         ["encrypt", "decrypt"]
       );
-      const safetyDigest = await sha256(concatBytes(encoder.encode("together/safety-code/v1"), secret, context));
       secret.fill(0);
-      const number = new DataView(safetyDigest.buffer, safetyDigest.byteOffset, safetyDigest.byteLength).getUint32(0) % 1000000;
-      return String(number).padStart(6, "0");
+      return true;
     },
     async encrypt(value) {
       if (!sessionKey) throw new Error("No shared key");
@@ -82,6 +91,7 @@ export async function createHandshake(roomId) {
     },
     clear() {
       sessionKey = null;
+      inviteSecretBytes.fill(0);
       seenIncoming.clear();
       outgoingCounter = 0;
       outgoingPrefix.fill(0);
@@ -91,4 +101,8 @@ export async function createHandshake(roomId) {
 
 export function randomRoomId() {
   return bytesToBase64(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export function randomInviteSecret() {
+  return bytesToBase64(crypto.getRandomValues(new Uint8Array(32)));
 }
