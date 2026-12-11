@@ -70,19 +70,26 @@ function roomFor(roomId) {
 }
 
 webSocketServer.on("connection", socket => {
-  const connectionId = randomUUID();
+  let connectionId = null;
   let roomId = null;
   let role = null;
   let room = null;
   let closed = false;
+  let rotating = false;
+  let messages = Promise.resolve();
 
-  socket.on("message", async data => {
+  socket.on("message", data => {
+    messages = messages.then(() => onMessage(data)).catch(() => socket.close(1011, "Relay error"));
+  });
+
+  async function onMessage(data) {
     if (closed || typeof data.toString !== "function" || data.length > 16 * 1024) return;
     let message;
     try { message = JSON.parse(data.toString()); } catch { socket.close(1008, "Invalid message"); return; }
 
     if (message?.type === "join") {
-      if (room || !validRoomId(message.roomId) || !["host", "guest"].includes(message.role)) { socket.close(1008, "Invalid room"); return; }
+      if (room || !validRoomId(message.roomId) || !["host", "guest"].includes(message.role) || (message.connectionId !== undefined && (typeof message.connectionId !== "string" || !/^[0-9a-f-]{36}$/.test(message.connectionId)))) { socket.close(1008, "Invalid room"); return; }
+      connectionId = message.connectionId || randomUUID();
       try {
         const redis = getRedis();
         if (!redis) throw new Error("Relay unavailable");
@@ -110,6 +117,19 @@ webSocketServer.on("connection", socket => {
       return;
     }
 
+    if (message?.type === "rotate" && room && !rotating) {
+      rotating = true;
+      try {
+        await getRedis().eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [connectionId]);
+        safeSend(socket, { type: "rotating" });
+        socket.close(1000, "rotate");
+      } catch {
+        rotating = false;
+        socket.close(1011, "Rotation failed");
+      }
+      return;
+    }
+
     if (message?.type === "relay" && room && isValidRelay(message.packet)) {
       const relay = { instance: instanceId, from: connectionId, packet: message.packet };
       broadcastLocal(room, { type: "relay", from: connectionId, packet: message.packet }, socket);
@@ -119,7 +139,7 @@ webSocketServer.on("connection", socket => {
     }
 
     socket.close(1008, "Invalid session message");
-  });
+  }
 
   const leave = () => {
     if (closed) return;
@@ -128,10 +148,12 @@ webSocketServer.on("connection", socket => {
     room.sockets.delete(socket);
     const redis = getRedis();
     if (redis && role) {
-      void redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [connectionId]).catch(() => {});
-      const relay = { instance: instanceId, from: connectionId, packet: { type: "close" } };
-      broadcastLocal(room, { type: "relay", from: connectionId, packet: relay.packet }, socket);
-      void redis.publish(`together:${roomId}`, JSON.stringify(relay)).catch(() => {});
+      if (!rotating) void redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [connectionId]).catch(() => {});
+      if (!rotating) {
+        const relay = { instance: instanceId, from: connectionId, packet: { type: "close" } };
+        broadcastLocal(room, { type: "relay", from: connectionId, packet: relay.packet }, socket);
+        void redis.publish(`together:${roomId}`, JSON.stringify(relay)).catch(() => {});
+      }
     }
     if (room.sockets.size === 0) {
       room.subscription?.unsubscribe().catch(() => {});
