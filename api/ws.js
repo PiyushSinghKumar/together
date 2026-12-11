@@ -71,6 +71,7 @@ function roomFor(roomId) {
 
 webSocketServer.on("connection", socket => {
   let connectionId = null;
+  let leaseValue = null;
   let roomId = null;
   let role = null;
   let room = null;
@@ -96,8 +97,9 @@ webSocketServer.on("connection", socket => {
         const requestedRoomId = message.roomId;
         const requestedRole = message.role;
         const lockKey = `together:active:${requestedRoomId}:${requestedRole}`;
-        const claimed = await redis.set(lockKey, connectionId, { nx: true, ex: 600 });
-        if (claimed !== "OK") {
+        leaseValue = `${connectionId}:${randomUUID()}`;
+        const claimed = await redis.eval("local v=redis.call('get',KEYS[1]); if not v or string.sub(v,1,string.len(ARGV[1])+1)==ARGV[1]..':' then redis.call('set',KEYS[1],ARGV[2],'EX',600); return 1 end; return 0", [lockKey], [connectionId, leaseValue]);
+        if (Number(claimed) !== 1) {
           safeSend(socket, { type: "room_full" });
           socket.close(1000, "Room already has this role");
           return;
@@ -108,7 +110,7 @@ webSocketServer.on("connection", socket => {
         room.sockets.add(socket);
         safeSend(socket, { type: "ready", connectionId });
       } catch {
-        if (roomId && role) await getRedis()?.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [connectionId]).catch(() => {});
+        if (roomId && role) await getRedis()?.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [leaseValue]).catch(() => {});
         roomId = null;
         role = null;
         safeSend(socket, { type: "unavailable" });
@@ -120,7 +122,7 @@ webSocketServer.on("connection", socket => {
     if (message?.type === "rotate" && room && !rotating) {
       rotating = true;
       try {
-        await getRedis().eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [connectionId]);
+        await getRedis().eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [leaseValue]);
         safeSend(socket, { type: "rotating" });
         socket.close(1000, "rotate");
       } catch {
@@ -148,7 +150,7 @@ webSocketServer.on("connection", socket => {
     room.sockets.delete(socket);
     const redis = getRedis();
     if (redis && role) {
-      if (!rotating) void redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [connectionId]).catch(() => {});
+      if (!rotating) void redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", [`together:active:${roomId}:${role}`], [leaseValue]).catch(() => {});
       if (!rotating) {
         const relay = { instance: instanceId, from: connectionId, packet: { type: "close" } };
         broadcastLocal(room, { type: "relay", from: connectionId, packet: relay.packet }, socket);
