@@ -162,7 +162,7 @@ async function handleSocketMessage(event) {
     try {
       handshake = await createHandshake(roomId, inviteSecret);
       void sendHello();
-      helloTimer = window.setInterval(() => { if (!authenticated) void sendHello(); }, 1300);
+      helloTimer = window.setInterval(() => { if (!partnerName) void sendHello(); }, 1300);
     } catch {
       endSession("This browser could not create an encrypted session.");
     }
@@ -201,7 +201,7 @@ function relay(packet) {
 }
 
 async function sendHello() {
-  if (!handshake || authenticated) return;
+  if (!handshake || partnerName) return;
   const proof = await handshake.createProof(role);
   relay({ type: "hello", role, pub: handshake.publicKey, proof });
 }
@@ -227,7 +227,6 @@ async function receiveHello(from, packet) {
     await handshake.establish(packet.pub);
     authenticated = true;
     setStatus("Invite authenticated. Waiting for your partner…");
-    if (helloTimer) window.clearInterval(helloTimer);
     await sendCipher({ type: "profile", name: localName });
     profileTimer = window.setInterval(() => { if (!partnerName) void sendCipher({ type: "profile", name: localName }); }, 1400);
     const queued = pendingCipher;
@@ -263,6 +262,7 @@ async function receiveCipher(packet) {
       partnerName = message.name;
       $("#partner-chip").textContent = partnerName || "Partner";
       if (profileTimer) { window.clearInterval(profileTimer); profileTimer = null; }
+      if (helloTimer) { window.clearInterval(helloTimer); helloTimer = null; }
       updateVerificationState();
     } else if (message.type === "start" && role === "guest" && games[message.game]) {
       startGameView(message.game, 0);
