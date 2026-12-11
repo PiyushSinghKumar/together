@@ -27,9 +27,9 @@
       <div class="actions">
         <button class="primary" id="create-room">Create a private room <span aria-hidden="true">↗</span></button>
       </div>
-      <div class="divider"><span></span><b>OR JOIN YOUR PARTNER</b><span></span></div>
-      <div class="join-row">
-        <input id="room-code" class="text-input code-input" maxlength="66" autocomplete="off" placeholder="Paste the full private invite code" spellcheck="false" aria-label="Invite code">
+      <div class="divider hidden"><span></span><b>OR JOIN YOUR PARTNER</b><span></span></div>
+      <div class="join-row hidden">
+        <input id="room-code" class="text-input code-input hidden" maxlength="66" autocomplete="off" placeholder="Paste the full private invite code" spellcheck="false" aria-label="Invite code">
         <button class="secondary join-button" id="join-room">Join</button>
       </div>
       <p class="privacy-note">No accounts or saved profiles. Your name and answers are encrypted on this device and exist only for this session. No photos or videos.</p>
@@ -39,9 +39,9 @@
       <div class="eyebrow"><span class="sun">✳</span> PRIVATE ROOM</div>
       <div class="status-line"><span class="status-dot"></span><span id="connection-status">Connecting securely…</span></div>
       <h2 id="waiting-title">Your room is ready.</h2>
-      <p id="waiting-copy">Send this one-time invite code to your partner. It contains no profile or game history.</p>
-      <div class="invite-box"><code id="invite-code"></code><button id="copy-code" class="copy-button">Copy</button></div>
-      <div class="or-link"><span>or send this link</span></div>
+      <p id="waiting-copy">Share this private link with your partner to play together.</p>
+      <div class="invite-box hidden"><code id="invite-code"></code><button id="copy-code" class="copy-button">Copy</button></div>
+      <div class="or-link"><span>Share your private link</span></div>
       <div class="invite-box link-box"><code id="invite-link"></code><button id="copy-link" class="copy-button">Copy link</button></div>
       <p class="small-note">The room locator is visible to the relay. The invite secret stays on these devices and never reaches the server.</p>
       <button class="text-button" id="cancel-room">Close room</button>
