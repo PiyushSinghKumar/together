@@ -169,12 +169,12 @@ async function handleSocketMessage(event) {
   if (packet.type === "hello") {
     await receiveHello(message.from, packet);
   } else if (packet.type === "cipher") {
-    if (message.from !== partnerConnectionId) {
-      endSession("Unexpected device activity. The room was closed.");
+    if (!partnerConnectionId || !safetyNumber) {
+      if (pendingCipher.length < 12) pendingCipher.push({ from: message.from, packet });
       return;
     }
-    if (!safetyNumber) {
-      if (pendingCipher.length < 12) pendingCipher.push(packet);
+    if (message.from !== partnerConnectionId) {
+      endSession("Unexpected device activity. The room was closed.");
       return;
     }
     await receiveCipher(packet);
@@ -218,7 +218,13 @@ async function receiveHello(from, packet) {
     profileTimer = window.setInterval(() => { if (!partnerName) void sendCipher({ type: "profile", name: localName }); }, 1400);
     const queued = pendingCipher;
     pendingCipher = [];
-    for (const item of queued) await receiveCipher(item);
+    for (const item of queued) {
+      if (item.from !== partnerConnectionId) {
+        endSession("Unexpected device activity. The room was closed.");
+        return;
+      }
+      await receiveCipher(item.packet);
+    }
   } catch {
     endSession("Could not verify the other device. The room was closed.");
   }
