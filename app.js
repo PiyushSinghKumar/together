@@ -1,7 +1,7 @@
-import { createHandshake, randomRoomId } from "./crypto.js";
+import { createHandshake, randomRoomId, randomInviteSecret } from "./crypto.js";
 
 const $ = selector => document.querySelector(selector);
-const views = ["home-view", "waiting-view", "verify-view", "lobby-view", "game-view", "ended-view"].map(id => document.getElementById(id));
+const views = ["home-view", "waiting-view", "lobby-view", "game-view", "ended-view"].map(id => document.getElementById(id));
 const games = {
   same: {
     name: "SAME WAVELENGTH",
@@ -48,9 +48,8 @@ let localConnectionId = "";
 let partnerConnectionId = "";
 let partnerRole = "";
 let partnerPublicKey = "";
-let safetyNumber = "";
-let localVerified = false;
-let partnerVerified = false;
+let authenticated = false;
+let inviteSecret = "";
 let profileTimer = null;
 let helloTimer = null;
 let pendingCipher = [];
@@ -74,28 +73,40 @@ function normalizeRoom(value) {
   return String(value || "").trim();
 }
 
+function parseInviteCode(value) {
+  const match = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(value);
+  return match ? { roomId: match[1], secret: match[2] } : null;
+}
+
 function clearInviteFragment() {
   history.replaceState(null, "", `${location.pathname}${location.search}`);
 }
 
 const initialHash = new URLSearchParams(location.hash.slice(1));
 const inviteFromLink = initialHash.get("invite");
-if (inviteFromLink && /^[A-Za-z0-9_-]{22}$/.test(inviteFromLink)) {
-  $("#room-code").value = inviteFromLink;
+if (inviteFromLink) {
+  const invite = parseInviteCode(inviteFromLink);
   $("#invite-notice").classList.remove("hidden");
-  $("#create-room").closest(".actions").classList.add("hidden");
-  document.querySelector(".divider").classList.add("hidden");
-  $("#join-room").textContent = "Join your partner";
-  $("#display-name").focus({ preventScroll: true });
+  if (invite) {
+    $("#room-code").value = inviteFromLink;
+    inviteSecret = invite.secret;
+    $("#create-room").closest(".actions").classList.add("hidden");
+    document.querySelector(".divider").classList.add("hidden");
+    $("#join-room").textContent = "Join your partner";
+    $("#display-name").focus({ preventScroll: true });
+  } else {
+    $("#invite-notice").textContent = "This invite is incomplete or out of date. Ask your partner for a fresh invite.";
+  }
   clearInviteFragment();
 }
 
-function setInvite(room) {
-  $("#invite-code").textContent = room;
-  $("#invite-link").textContent = `${location.origin}${location.pathname}#invite=${room}`;
+function setInvite(room, secret) {
+  const inviteCode = `${room}.${secret}`;
+  $("#invite-code").textContent = inviteCode;
+  $("#invite-link").textContent = `${location.origin}${location.pathname}#invite=${inviteCode}`;
 }
 
-function startSocket(nextRole, nextRoom, name) {
+function startSocket(nextRole, nextRoom, name, nextSecret) {
   if (!window.isSecureContext || !window.crypto?.subtle) {
     setStatus("A secure HTTPS connection is required.", true);
     showView("home-view");
@@ -103,6 +114,7 @@ function startSocket(nextRole, nextRoom, name) {
   }
   role = nextRole;
   roomId = nextRoom;
+  inviteSecret = nextSecret;
   localName = name.trim().slice(0, 28);
   isEnding = false;
   partnerName = "";
@@ -110,16 +122,15 @@ function startSocket(nextRole, nextRoom, name) {
   partnerConnectionId = "";
   partnerRole = "";
   partnerPublicKey = "";
-  localVerified = false;
-  partnerVerified = false;
+  authenticated = false;
   pendingCipher = [];
   handshake = null;
   $("#waiting-title").textContent = role === "host" ? "Your room is ready." : "Joining your room…";
   $("#waiting-copy").textContent = role === "host"
     ? "Send this one-time invite code to your partner. It contains no profile or game history."
     : "Connecting to the room. Your name and answers will be encrypted before they are sent.";
-  if (role === "host") setInvite(roomId);
-  else { $("#invite-code").textContent = roomId; $("#invite-link").textContent = ""; }
+  if (role === "host") setInvite(roomId, inviteSecret);
+  else { $("#invite-code").textContent = `${roomId}.${inviteSecret}`; $("#invite-link").textContent = ""; }
   setStatus("Connecting to the private relay…");
   showView("waiting-view");
 
@@ -147,9 +158,9 @@ async function handleSocketMessage(event) {
   if (message.type === "ready") {
     localConnectionId = message.connectionId;
     try {
-      handshake = await createHandshake(roomId);
-      sendHello();
-      helloTimer = window.setInterval(() => { if (!safetyNumber) sendHello(); }, 1300);
+      handshake = await createHandshake(roomId, inviteSecret);
+      void sendHello();
+      helloTimer = window.setInterval(() => { if (!authenticated) void sendHello(); }, 1300);
     } catch {
       endSession("This browser could not create an encrypted session.");
     }
@@ -169,7 +180,7 @@ async function handleSocketMessage(event) {
   if (packet.type === "hello") {
     await receiveHello(message.from, packet);
   } else if (packet.type === "cipher") {
-    if (!partnerConnectionId || !safetyNumber) {
+    if (!partnerConnectionId || !authenticated) {
       if (pendingCipher.length < 12) pendingCipher.push({ from: message.from, packet });
       return;
     }
@@ -187,33 +198,33 @@ function relay(packet) {
   return true;
 }
 
-function sendHello() {
-  if (!handshake || safetyNumber) return;
-  relay({ type: "hello", role, pub: handshake.publicKey });
+async function sendHello() {
+  if (!handshake || authenticated) return;
+  const proof = await handshake.createProof(role);
+  relay({ type: "hello", role, pub: handshake.publicKey, proof });
 }
 
 async function receiveHello(from, packet) {
-  if (!handshake || (packet.role !== "host" && packet.role !== "guest") || packet.role === role || typeof packet.pub !== "string") {
+  if (!handshake || (packet.role !== "host" && packet.role !== "guest") || packet.role === role || typeof packet.pub !== "string" || typeof packet.proof !== "string") {
     endSession("The room handshake was invalid. Start a new session.");
+    return;
+  }
+  if (!await handshake.verifyProof(packet.role, packet.pub, packet.proof)) {
+    endSession("The invite could not authenticate this device. Check that both people used the complete private invite code.");
     return;
   }
   if (partnerConnectionId && (partnerConnectionId !== from || partnerPublicKey !== packet.pub)) {
     endSession("The room handshake changed unexpectedly. It was closed for safety.");
     return;
   }
-  if (safetyNumber) return;
+  if (authenticated) return;
   partnerConnectionId = from;
   partnerRole = packet.role;
   partnerPublicKey = packet.pub;
   try {
-    safetyNumber = await handshake.establish(packet.pub);
+    await handshake.establish(packet.pub);
+    authenticated = true;
     if (helloTimer) window.clearInterval(helloTimer);
-    $("#safety-number").textContent = `${safetyNumber.slice(0, 3)} ${safetyNumber.slice(3)}`;
-    $("#confirm-safety").checked = false;
-    localVerified = false;
-    partnerVerified = false;
-    $("#peer-status").textContent = "Encrypted peer connected";
-    showView("verify-view");
     await sendCipher({ type: "profile", name: localName });
     profileTimer = window.setInterval(() => { if (!partnerName) void sendCipher({ type: "profile", name: localName }); }, 1400);
     const queued = pendingCipher;
@@ -231,7 +242,7 @@ async function receiveHello(from, packet) {
 }
 
 async function sendCipher(payload) {
-  if (!handshake || !safetyNumber) return;
+  if (!handshake || !authenticated) return;
   try {
     const envelope = await handshake.encrypt(payload);
     if (!relay({ type: "cipher", ...envelope })) endSession("The private connection ended.");
@@ -249,9 +260,6 @@ async function receiveCipher(packet) {
       partnerName = message.name;
       $("#partner-chip").textContent = partnerName || "Partner";
       if (profileTimer) { window.clearInterval(profileTimer); profileTimer = null; }
-      updateVerificationState();
-    } else if (message.type === "verified") {
-      partnerVerified = true;
       updateVerificationState();
     } else if (message.type === "start" && role === "guest" && games[message.game]) {
       startGameView(message.game, 0);
@@ -271,17 +279,8 @@ async function receiveCipher(packet) {
 }
 
 function updateVerificationState() {
-  const both = localVerified && partnerVerified && Boolean(partnerName);
-  $("#peer-status").textContent = partnerName ? `${partnerName} is connected` : "Waiting for your partner’s encrypted profile…";
-  $("#confirm-safety").disabled = !partnerName;
-  if (both) showLobby();
+  if (authenticated && partnerName) showLobby();
 }
-
-$("#confirm-safety").addEventListener("change", async event => {
-  localVerified = event.currentTarget.checked;
-  if (localVerified) await sendCipher({ type: "verified" });
-  updateVerificationState();
-});
 
 function showLobby() {
   $("#you-chip").textContent = localName || "You";
@@ -412,7 +411,7 @@ $("#next-round").addEventListener("click", async event => {
 async function endSession(message = "The session ended. Nothing from it was saved.", notifyPeer = false) {
   if (isEnding) return;
   isEnding = true;
-  if (notifyPeer && handshake && safetyNumber && socket?.readyState === WebSocket.OPEN) {
+  if (notifyPeer && handshake && authenticated && socket?.readyState === WebSocket.OPEN) {
     try {
       const envelope = await handshake.encrypt({ type: "end" });
       socket.send(JSON.stringify({ type: "relay", packet: { type: "cipher", ...envelope } }));
@@ -434,9 +433,8 @@ async function endSession(message = "The session ended. Nothing from it was save
   partnerConnectionId = "";
   partnerRole = "";
   partnerPublicKey = "";
-  safetyNumber = "";
-  localVerified = false;
-  partnerVerified = false;
+  authenticated = false;
+  inviteSecret = "";
   pendingCipher = [];
   ownAnswer = null;
   partnerAnswer = null;
@@ -451,7 +449,6 @@ async function endSession(message = "The session ended. Nothing from it was save
   $("#prompt").textContent = "";
   $("#choice-list").replaceChildren();
   $("#reveal").replaceChildren();
-  $("#safety-number").textContent = "••• •••";
   clearInviteFragment();
   $("#ended-view").querySelector("p").textContent = message;
   showView("ended-view");
@@ -460,20 +457,20 @@ async function endSession(message = "The session ended. Nothing from it was save
 $("#create-room").addEventListener("click", () => {
   const name = $("#display-name").value.trim();
   if (!name) { $("#display-name").focus(); return; }
-  startSocket("host", randomRoomId(), name);
+  startSocket("host", randomRoomId(), name, randomInviteSecret());
 });
 
 $("#join-room").addEventListener("click", () => {
   const name = $("#display-name").value.trim();
-  const code = normalizeRoom($("#room-code").value);
+  const invite = parseInviteCode(normalizeRoom($("#room-code").value));
   if (!name) { $("#display-name").focus(); return; }
-  if (!/^[A-Za-z0-9_-]{22}$/.test(code)) {
-    $("#room-code").setCustomValidity("Use the full invite code from your partner.");
+  if (!invite) {
+    $("#room-code").setCustomValidity("Paste the complete private invite code from your partner.");
     $("#room-code").reportValidity();
     return;
   }
   $("#room-code").setCustomValidity("");
-  startSocket("guest", code, name);
+  startSocket("guest", invite.roomId, name, invite.secret);
 });
 
 $("#room-code").addEventListener("input", event => event.currentTarget.setCustomValidity(""));
@@ -492,7 +489,6 @@ async function copyText(text, button) {
 $("#copy-code").addEventListener("click", event => void copyText($("#invite-code").textContent, event.currentTarget));
 $("#copy-link").addEventListener("click", event => void copyText($("#invite-link").textContent, event.currentTarget));
 $("#cancel-room").addEventListener("click", () => void endSession("Room closed. Names and answers were cleared."));
-$("#end-before-play").addEventListener("click", () => void endSession("Session ended. Names and answers were cleared."));
 $("#end-lobby").addEventListener("click", () => void endSession("Session ended. Names and answers were cleared.", true));
 $("#end-game").addEventListener("click", () => void endSession("Session ended. Names and answers were cleared.", true));
 $("#back-home").addEventListener("click", () => { isEnding = false; showView("home-view"); });
