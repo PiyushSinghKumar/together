@@ -157,6 +157,7 @@ async function handleSocketMessage(event) {
   }
   if (message.type === "ready") {
     localConnectionId = message.connectionId;
+    setStatus("Private relay connected. Authenticating invite…");
     try {
       handshake = await createHandshake(roomId, inviteSecret);
       void sendHello();
@@ -224,6 +225,7 @@ async function receiveHello(from, packet) {
   try {
     await handshake.establish(packet.pub);
     authenticated = true;
+    setStatus("Invite authenticated. Waiting for your partner…");
     if (helloTimer) window.clearInterval(helloTimer);
     await sendCipher({ type: "profile", name: localName });
     profileTimer = window.setInterval(() => { if (!partnerName) void sendCipher({ type: "profile", name: localName }); }, 1400);
