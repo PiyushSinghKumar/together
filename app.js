@@ -369,7 +369,9 @@ async function receiveHello(from, packet) {
   }
 }
 
+let testDropNext = false;
 async function transmitCipher(payload) {
+  if (testDropNext && payload.type === "reliable") { testDropNext = false; socket.close(4001, "Test lost action"); return; }
   outgoing = outgoing.then(async () => {
     if (!handshake || !authenticated) return;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
@@ -728,3 +730,5 @@ const dialog = $("#privacy-dialog");
 $("#privacy-open").addEventListener("click", () => dialog.showModal());
 $("#privacy-close").addEventListener("click", () => dialog.close());
 $("#privacy-done").addEventListener("click", () => dialog.close());
+
+$("#test-drop").addEventListener("click", () => { testDropNext = true; });
