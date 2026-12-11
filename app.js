@@ -58,6 +58,61 @@ let roundIndex = 0;
 let ownAnswer = null;
 let partnerAnswer = null;
 let isEnding = false;
+let renewalTimer = null;
+let renewalWatchdog = null;
+let renewing = false;
+let rotationAcknowledged = false;
+let peerRenewing = false;
+let outgoing = Promise.resolve();
+let incoming = Promise.resolve();
+
+function pauseForRenewal(paused) {
+  for (const selector of ["#game-list", "#choice-list", "#next-round"]) {
+    const element = $(selector);
+    if (element) element.inert = paused;
+  }
+  const hint = $("#game-hint");
+  if (hint && paused) hint.textContent = "Reconnecting securely…";
+  if (!paused && currentGame) renderGameRound();
+}
+
+function scheduleRenewal() {
+  window.clearTimeout(renewalTimer);
+  renewalTimer = window.setTimeout(() => { void beginRenewal(); }, role === "host" ? 210000 : 240000);
+}
+
+async function beginRenewal() {
+  if (isEnding) return;
+  if (peerRenewing || renewing) {
+    renewalTimer = window.setTimeout(() => { void beginRenewal(); }, 5000);
+    return;
+  }
+  renewing = true;
+  rotationAcknowledged = false;
+  pauseForRenewal(true);
+  renewalWatchdog = window.setTimeout(() => void endSession("The private connection could not be renewed."), 20000);
+  if (!authenticated || !partnerName) {
+    socket.send(JSON.stringify({ type: "rotate" }));
+    return;
+  }
+  await sendCipher({ type: "renew-request" });
+}
+
+function connectSocket() {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const current = new WebSocket(`${protocol}//${location.host}/api/ws`);
+  socket = current;
+  current.addEventListener("open", () => current.send(JSON.stringify({ type: "join", roomId, role, connectionId: localConnectionId })));
+  current.addEventListener("message", event => {
+    incoming = incoming.then(() => handleSocketMessage(event)).catch(() => endSession("The private connection ended."));
+  });
+  current.addEventListener("error", () => setStatus("Could not reach the private relay.", true));
+  current.addEventListener("close", () => {
+    if (isEnding || current !== socket) return;
+    if (renewing && rotationAcknowledged) connectSocket();
+    else void endSession("The room connection ended. Nothing from the session was saved.");
+  });
+}
 
 function showView(id) {
   for (const view of views) view.classList.toggle("hidden", view.id !== id);
@@ -119,7 +174,7 @@ function startSocket(nextRole, nextRoom, name, nextSecret) {
   localName = name.trim().slice(0, 28);
   isEnding = false;
   partnerName = "";
-  localConnectionId = "";
+  localConnectionId = crypto.randomUUID();
   partnerConnectionId = "";
   partnerRole = "";
   partnerPublicKey = "";
@@ -135,14 +190,7 @@ function startSocket(nextRole, nextRoom, name, nextSecret) {
   setStatus("Connecting to the private relay…");
   showView("waiting-view");
 
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  socket = new WebSocket(`${protocol}//${location.host}/api/ws`);
-  socket.addEventListener("open", () => socket?.send(JSON.stringify({ type: "join", roomId, role })));
-  socket.addEventListener("message", event => { void handleSocketMessage(event); });
-  socket.addEventListener("error", () => setStatus("Could not reach the private relay.", true));
-  socket.addEventListener("close", () => {
-    if (!isEnding) endSession("The room connection ended. Nothing from the session was saved.");
-  });
+  connectSocket();
 }
 
 async function handleSocketMessage(event) {
@@ -158,14 +206,32 @@ async function handleSocketMessage(event) {
   }
   if (message.type === "ready") {
     localConnectionId = message.connectionId;
+    if (renewing && rotationAcknowledged && !authenticated) {
+      renewing = false;
+      rotationAcknowledged = false;
+      window.clearTimeout(renewalWatchdog);
+      pauseForRenewal(false);
+      scheduleRenewal();
+      if (handshake) void sendHello();
+      return;
+    }
+    if (renewing && rotationAcknowledged && handshake && authenticated) {
+      await sendCipher({ type: "renew-complete" });
+      return;
+    }
     setStatus("Private relay connected. Authenticating invite…");
     try {
       handshake = await createHandshake(roomId, inviteSecret);
+      scheduleRenewal();
       void sendHello();
       helloTimer = window.setInterval(() => { if (!partnerName) void sendHello(); }, 1300);
     } catch {
       endSession("This browser could not create an encrypted session.");
     }
+    return;
+  }
+  if (message.type === "rotating") {
+    rotationAcknowledged = true;
     return;
   }
   if (message.type !== "relay" || !message.from || !message.packet) return;
@@ -244,20 +310,44 @@ async function receiveHello(from, packet) {
 }
 
 async function sendCipher(payload) {
-  if (!handshake || !authenticated) return;
-  try {
+  outgoing = outgoing.then(async () => {
+    if (!handshake || !authenticated) return;
     const envelope = await handshake.encrypt(payload);
-    if (!relay({ type: "cipher", ...envelope })) endSession("The private connection ended.");
-  } catch {
-    endSession("The encrypted message could not be sent. The room was closed.");
-  }
+    if (!relay({ type: "cipher", ...envelope })) throw new Error("Relay unavailable");
+  }).catch(() => endSession("The encrypted message could not be sent. The room was closed."));
+  await outgoing;
 }
 
 async function receiveCipher(packet) {
   try {
     const message = await handshake.decrypt(packet);
     if (!message || typeof message.type !== "string") return;
-    if (message.type === "profile") {
+    if (message.type === "renew-request") {
+      if (renewing) { await sendCipher({ type: "renew-busy" }); return; }
+      peerRenewing = true;
+      pauseForRenewal(true);
+      window.clearTimeout(renewalWatchdog);
+      renewalWatchdog = window.setTimeout(() => void endSession("Your partner's connection could not be renewed."), 20000);
+      await sendCipher({ type: "renew-ack" });
+    } else if (message.type === "renew-busy") {
+      renewing = false;
+      window.clearTimeout(renewalWatchdog);
+      if (!peerRenewing) pauseForRenewal(false);
+      scheduleRenewal();
+    } else if (message.type === "renew-ack" && renewing && !rotationAcknowledged) {
+      socket.send(JSON.stringify({ type: "rotate" }));
+    } else if (message.type === "renew-complete" && peerRenewing) {
+      await sendCipher({ type: "renew-done" });
+      peerRenewing = false;
+      window.clearTimeout(renewalWatchdog);
+      pauseForRenewal(false);
+    } else if (message.type === "renew-done" && renewing && rotationAcknowledged) {
+      renewing = false;
+      rotationAcknowledged = false;
+      window.clearTimeout(renewalWatchdog);
+      pauseForRenewal(false);
+      scheduleRenewal();
+    } else if (message.type === "profile") {
       if (typeof message.name !== "string" || message.name.length > 28) return;
       partnerName = message.name;
       $("#partner-chip").textContent = partnerName || "Partner";
@@ -414,6 +504,12 @@ $("#next-round").addEventListener("click", async event => {
 async function endSession(message = "The session ended. Nothing from it was saved.", notifyPeer = false) {
   if (isEnding) return;
   isEnding = true;
+  window.clearTimeout(renewalTimer);
+  window.clearTimeout(renewalWatchdog);
+  renewing = false;
+  rotationAcknowledged = false;
+  peerRenewing = false;
+  pauseForRenewal(false);
   if (notifyPeer && handshake && authenticated && socket?.readyState === WebSocket.OPEN) {
     try {
       const envelope = await handshake.encrypt({ type: "end" });
