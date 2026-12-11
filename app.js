@@ -65,6 +65,48 @@ let rotationAcknowledged = false;
 let peerRenewing = false;
 let outgoing = Promise.resolve();
 let incoming = Promise.resolve();
+let recovering = false;
+let recoveryTimer = null;
+let retryTimer = null;
+let retryCount = 0;
+let nextMessageId = 1;
+let expectedMessageId = 1;
+const unacknowledged = new Map();
+const pendingReliable = new Map();
+
+function enterRecovery() {
+  if (isEnding || recovering) return;
+  recovering = true;
+  renewing = false;
+  rotationAcknowledged = false;
+  peerRenewing = false;
+  window.clearTimeout(renewalTimer);
+  window.clearTimeout(renewalWatchdog);
+  pauseForRenewal(true);
+  setStatus("Connection interrupted. Reconnecting securely…", true);
+  const banner = $("#recovery-status");
+  if (banner) banner.classList.remove("hidden");
+  recoveryTimer = window.setTimeout(() => void endSession("The connection could not be restored. The session was cleared."), 120000);
+}
+
+function resumeRecovery() {
+  if (!recovering) return;
+  recovering = false;
+  retryCount = 0;
+  window.clearTimeout(recoveryTimer);
+  const banner = $("#recovery-status");
+  if (banner) banner.classList.add("hidden");
+  pauseForRenewal(false);
+  scheduleRenewal();
+  for (const payload of unacknowledged.values()) void transmitCipher(payload);
+}
+
+function retryConnection() {
+  if (isEnding) return;
+  window.clearTimeout(retryTimer);
+  const delay = Math.min(1000 * (2 ** Math.min(retryCount++, 3)), 8000);
+  retryTimer = window.setTimeout(connectSocket, delay);
+}
 
 function pauseForRenewal(paused) {
   for (const selector of ["#game-list", "#choice-list", "#next-round"]) {
@@ -110,7 +152,7 @@ function connectSocket() {
   current.addEventListener("close", () => {
     if (isEnding || current !== socket) return;
     if (renewing && rotationAcknowledged) connectSocket();
-    else void endSession("The room connection ended. Nothing from the session was saved.");
+    else { enterRecovery(); retryConnection(); }
   });
 }
 
@@ -173,6 +215,12 @@ function startSocket(nextRole, nextRoom, name, nextSecret) {
   inviteSecret = nextSecret;
   localName = name.trim().slice(0, 28);
   isEnding = false;
+  recovering = false;
+  retryCount = 0;
+  nextMessageId = 1;
+  expectedMessageId = 1;
+  unacknowledged.clear();
+  pendingReliable.clear();
   partnerName = "";
   localConnectionId = crypto.randomUUID();
   partnerConnectionId = "";
@@ -197,15 +245,24 @@ async function handleSocketMessage(event) {
   let message;
   try { message = JSON.parse(event.data); } catch { endSession("The room returned an invalid response. Start a new session."); return; }
   if (message.type === "room_full") {
+    if (recovering) { socket.close(); return; }
     endSession("That invite is already in use by another device. Ask your partner to start a fresh room.");
     return;
   }
   if (message.type === "unavailable") {
+    if (recovering) { socket.close(); return; }
     endSession("The private relay is not configured. No local-only fallback was used.");
     return;
   }
   if (message.type === "ready") {
     localConnectionId = message.connectionId;
+    if (recovering && handshake) {
+      retryCount = 0;
+      if (handshake && authenticated) await transmitCipher({ type: "recover-ping" });
+      else { resumeRecovery(); void sendHello(); }
+      return;
+    }
+    if (recovering) resumeRecovery();
     if (renewing && rotationAcknowledged && !authenticated) {
       renewing = false;
       rotationAcknowledged = false;
@@ -237,7 +294,7 @@ async function handleSocketMessage(event) {
   if (message.type !== "relay" || !message.from || !message.packet) return;
   if (message.from === localConnectionId) return;
   if (message.packet?.type === "close") {
-    endSession("Your partner left the room. Names and answers were cleared.");
+    if (message.from === partnerConnectionId) enterRecovery();
     return;
   }
   if (partnerConnectionId && message.from !== partnerConnectionId) {
@@ -309,19 +366,58 @@ async function receiveHello(from, packet) {
   }
 }
 
-async function sendCipher(payload) {
+async function transmitCipher(payload) {
   outgoing = outgoing.then(async () => {
     if (!handshake || !authenticated) return;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
     const envelope = await handshake.encrypt(payload);
     if (!relay({ type: "cipher", ...envelope })) throw new Error("Relay unavailable");
-  }).catch(() => endSession("The encrypted message could not be sent. The room was closed."));
+  }).catch(() => enterRecovery());
   await outgoing;
+}
+
+async function sendCipher(payload) {
+  if (["start", "answer", "next", "finish"].includes(payload.type)) {
+    payload = { type: "reliable", id: nextMessageId++, payload };
+    unacknowledged.set(payload.id, payload);
+  }
+  await transmitCipher(payload);
 }
 
 async function receiveCipher(packet) {
   try {
-    const message = await handshake.decrypt(packet);
+    let message = await handshake.decrypt(packet);
     if (!message || typeof message.type !== "string") return;
+    if (message.type === "recover-ping") {
+      await transmitCipher({ type: "recover-pong" });
+      resumeRecovery();
+      return;
+    }
+    if (message.type === "recover-pong") { resumeRecovery(); return; }
+    if (message.type === "reliable-ack") { unacknowledged.delete(message.id); return; }
+    if (message.type === "reliable") {
+      if (!Number.isSafeInteger(message.id) || message.id < 1 || !message.payload || typeof message.payload !== "object") return;
+      if (message.id > expectedMessageId && !pendingReliable.has(message.id) && pendingReliable.size >= 32) return;
+      await transmitCipher({ type: "reliable-ack", id: message.id });
+      if (message.id < expectedMessageId) return;
+      if (message.id > expectedMessageId) { if (pendingReliable.size < 32) pendingReliable.set(message.id, message.payload); return; }
+      expectedMessageId++;
+      await applyGameMessage(message.payload);
+      while (pendingReliable.has(expectedMessageId)) {
+        const next = pendingReliable.get(expectedMessageId);
+        pendingReliable.delete(expectedMessageId++);
+        await applyGameMessage(next);
+      }
+      return;
+    }
+    await applyGameMessage(message);
+  } catch {
+    endSession("Encrypted data did not verify. The room was closed.");
+  }
+}
+
+async function applyGameMessage(message) {
+  try {
     if (message.type === "renew-request") {
       if (renewing) { await sendCipher({ type: "renew-busy" }); return; }
       peerRenewing = true;
@@ -504,6 +600,11 @@ $("#next-round").addEventListener("click", async event => {
 async function endSession(message = "The session ended. Nothing from it was saved.", notifyPeer = false) {
   if (isEnding) return;
   isEnding = true;
+  window.clearTimeout(retryTimer);
+  window.clearTimeout(recoveryTimer);
+  recovering = false;
+  unacknowledged.clear();
+  pendingReliable.clear();
   window.clearTimeout(renewalTimer);
   window.clearTimeout(renewalWatchdog);
   renewing = false;
@@ -552,6 +653,12 @@ async function endSession(message = "The session ended. Nothing from it was save
   $("#ended-view").querySelector("p").textContent = message;
   showView("ended-view");
 }
+
+const reliabilityTimer = window.setInterval(() => {
+  if (isEnding || !authenticated || !socket || socket.readyState !== WebSocket.OPEN) return;
+  if (recovering) void transmitCipher({ type: "recover-ping" });
+  for (const payload of unacknowledged.values()) void transmitCipher(payload);
+}, 1500);
 
 $("#create-room").addEventListener("click", () => {
   const name = $("#display-name").value.trim();
