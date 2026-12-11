@@ -80,8 +80,13 @@ function clearInviteFragment() {
 
 const initialHash = new URLSearchParams(location.hash.slice(1));
 const inviteFromLink = initialHash.get("invite");
-if (inviteFromLink) {
+if (inviteFromLink && /^[A-Za-z0-9_-]{22}$/.test(inviteFromLink)) {
   $("#room-code").value = inviteFromLink;
+  $("#invite-notice").classList.remove("hidden");
+  $("#create-room").closest(".actions").classList.add("hidden");
+  document.querySelector(".divider").classList.add("hidden");
+  $("#join-room").textContent = "Join your partner";
+  $("#display-name").focus({ preventScroll: true });
   clearInviteFragment();
 }
 
