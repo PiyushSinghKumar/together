@@ -710,3 +710,5 @@ const dialog = $("#privacy-dialog");
 $("#privacy-open").addEventListener("click", () => dialog.showModal());
 $("#privacy-close").addEventListener("click", () => dialog.close());
 $("#privacy-done").addEventListener("click", () => dialog.close());
+
+$("#test-drop").addEventListener("click", () => { if (socket) socket.close(4001, "Test connection loss"); });
